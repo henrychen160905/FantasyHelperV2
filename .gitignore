@@ -16,4 +16,5 @@ logs/
 *.DS_Store
 
 venv/
+.venv/
 *.egg-info/
