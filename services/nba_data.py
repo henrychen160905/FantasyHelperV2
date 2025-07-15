@@ -53,7 +53,7 @@ DEFAULT_SCORING = {
     "9cat": ["PTS", "REB", "AST", "STL", "BLK", "FG_PCT", "FT_PCT", "FG3M", "TOV"]
 }
 
-def warm_game_log_cache(roster, season="2023", n=100):
+def warm_game_log_cache(roster, season=CURRENT_SEASON, n=100):
     print("[INFO] Preloading game logs...")
     for player_name in roster:
         try:
@@ -132,12 +132,16 @@ def load_cache_from_sqlite(roster, db_file=DB_FILE):
 
 
 
-def ensure_cache(roster, season="2023", n=100):
+def ensure_cache(roster, season=CURRENT_SEASON, n=100):
     if os.path.exists(DB_FILE):
         print("[INFO] Loading cached data from SQLite...")
 
         PLAYER_GAME_LOG_CACHE.clear()
         PLAYER_GAME_LOG_CACHE.update(load_cache_from_sqlite(roster))
+        # Normalize all GAME_DATEs to datetime
+        for pid, df in PLAYER_GAME_LOG_CACHE.items():
+            if not pd.api.types.is_datetime64_any_dtype(df["GAME_DATE"]):
+                df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce")
 
 
     else:
@@ -159,11 +163,71 @@ def sanitize_table_name(name):
     name = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode('ascii')
     return name.replace(" ", "_").replace("'", "").replace(".", "").replace("-", "_")
 
-def get_last_n_games(player_name, n=10):
-    pid = str(NAME_MAP[player_name])  
+def get_last_n_games(player_id, n=5, before_date=None):
+    """
+    Returns the last n games for the player (by player_id) before a given date.
+    If before_date is None, returns last n games overall.
+
+    Args:
+        player_id (str or int): NBA player ID
+        n (int): Number of games to retrieve
+        before_date (str or None): Optional cutoff date in 'YYYY-MM-DD' format
+
+    Returns:
+        pd.DataFrame: DataFrame of last n games (may be less if not enough games)
+    """
+    pid = str(player_id)
     if pid not in PLAYER_GAME_LOG_CACHE:
-        raise ValueError(f"[ERROR] No game log found in cache for {player_name}")
-    return PLAYER_GAME_LOG_CACHE[pid].head(n)
+        return pd.DataFrame()
+
+    df = PLAYER_GAME_LOG_CACHE[pid].copy()
+    if before_date is not None:
+        try:
+            cutoff = datetime.strptime(before_date, "%Y-%m-%d")
+            df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
+            df = df[df["GAME_DATE"] < cutoff]
+        except Exception as e:
+            #print(f"[WARN] Invalid before_date: {before_date} for player {player_id}: {e}")
+            return pd.DataFrame()
+
+    df_sorted = df.sort_values("GAME_DATE", ascending=False)
+    return df_sorted.head(n)
+
+
+def compute_rolling_features(player_id, target_date, n):
+    """
+    Computes rolling average stats over the last n games before a given target date.
+
+    Args:
+        player_id (str or int): NBA player ID
+        target_date (str): Date in 'YYYY-MM-DD' format
+        n (int): Number of previous games to average over
+
+    Returns:
+        dict: Rolling average stats (e.g., 'rolling_pts_avg', 'rolling_ast_avg', etc.)
+    """
+    print(f"[DEBUG] Computing rolling features for player {player_id} before {target_date} using last {n} games")
+
+    games_df = get_last_n_games(player_id, n=n, before_date=target_date)
+
+    if games_df.empty or len(games_df) < 1:
+        return {
+            "rolling_pts_avg": 0,
+            "rolling_reb_avg": 0,
+            "rolling_ast_avg": 0,
+            "rolling_stl_avg": 0,
+            "rolling_blk_avg": 0,
+            "rolling_tov_avg": 0
+        }
+
+    return {
+        "rolling_pts_avg": games_df["PTS"].mean(),
+        "rolling_reb_avg": games_df["REB"].mean(),
+        "rolling_ast_avg": games_df["AST"].mean(),
+        "rolling_stl_avg": games_df["STL"].mean(),
+        "rolling_blk_avg": games_df["BLK"].mean(),
+        "rolling_tov_avg": games_df["TOV"].mean()
+    }
 
 
 def normalize_name(name: str) -> str:
@@ -200,7 +264,7 @@ def calculate_fantasy_score(df, scoring_rules):
         axis=1
     ).astype(float)
 
-def build_player_boxscore(player_name, season="2023", n=30, league_type="points"):
+def build_player_boxscore(player_name, season=CURRENT_SEASON, n=30, league_type="points"):
     df = get_last_n_games(player_name, n=n)
     if df.empty or "MATCHUP" not in df.columns:
         return pd.DataFrame(), None
@@ -214,7 +278,7 @@ def build_player_boxscore(player_name, season="2023", n=30, league_type="points"
     last_matchup = df.iloc[0]["MATCHUP"]
     return filtered_df, last_matchup
 
-def build_roster_boxscores(player_names, season="2023", n=30, league_type="points"):
+def build_roster_boxscores(player_names, season=CURRENT_SEASON, n=30, league_type="points"):
     roster_data = {}
     for name in player_names:
         try:
@@ -229,7 +293,7 @@ def get_player_matchup_logs(player_name, opponent, n=5):
     if pid not in PLAYER_GAME_LOG_CACHE:
         print(f"[WARN] {player_name} not in cache. Attempting fallback API call...")
         try:
-            gl = playergamelog.PlayerGameLog(player_id=pid, season="2023")
+            gl = playergamelog.PlayerGameLog(player_id=pid, season=CURRENT_SEASON)
             df = gl.get_data_frames()[0]
             PLAYER_GAME_LOG_CACHE[pid] = df
         except Exception as e:

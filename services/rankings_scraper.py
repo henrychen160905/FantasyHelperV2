@@ -1,3 +1,4 @@
+from bs4 import BeautifulSoup
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
@@ -12,7 +13,7 @@ def scrape_top200_player_names():
     chrome_options.add_argument("--no-sandbox")
 
     driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=chrome_options)
-    driver.get("https://hashtagbasketball.com/fantasy-basketball-rankings")
+    driver.get("https://hashtagbasketball.com/fantasy-basketball-rankings?src=2024-regular")
 
     time.sleep(5)  # Wait for JS to load content
 
@@ -42,11 +43,7 @@ def scrape_top200_player_names():
         print(f"[WARN] Only {len(player_names)} player names scraped (expected 200).")
     else:
         print("[INFO] Successfully scraped 200 player names.")
-
+    with open("debug_scraped_players.txt", "w") as f:
+        for name in player_names:
+            f.write(name + "\n")
     return player_names
-
-
-if __name__ == "__main__":
-    names = scrape_top200_player_names()
-    for i, name in enumerate(names[:25], start=1):
-        print(f"{i:02d}. {name}")
